@@ -100,7 +100,9 @@ function focusedOwnerProfile() {
   const owner = host.state.focusedSessionOwner?.get?.()
   const name = String(owner?.profile || '').trim()
   if (name) return name
-  return String(host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.() || 'default').trim() || 'default'
+  return String(
+    host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.() || 'default'
+  ).trim() || 'default'
 }
 
 function normalizeProfile(p) {
@@ -580,22 +582,31 @@ function WeChatToggle({ storage }) {
   const [settings, setSettings] = useState(() => loadSettings(storage))
   const [agent, setAgent] = useState({ name: 'Hermes', avatar: null })
   const [dialogOpen, setDialogOpen] = useState(false)
-  // Reactive: which profile OWNS the focused chat. Follows tab/tile focus, so
-  // switching chats between different agents re-resolves the assistant side.
-  // focusedSessionOwner is the connection-qualified owner (matches hermes-bots);
-  // focusedSessionProfile is the compatibility ladder on older desktops.
-  const focusedProfile = useValue(host.state.focusedSessionOwner)?.profile || useValue(host.state.focusedSessionProfile)
+
+  // Which agent is the user actually talking to? THREE reactive sources, in
+  // priority order:
+  //   1. focusedSessionOwner  — connection-qualified owner of the focused chat
+  //   2. focusedSessionProfile — compatibility ladder for older desktops
+  //   3. profile              — the gateway's ACTIVE profile. Clicking a bot's
+  //      avatar in the bottom-left profile rail calls selectProfile(name) →
+  //      ensureGatewayProfile(name), which flips THIS atom. Without it, a
+  //      switch performed via the rail (with no focused-session handoff yet)
+  //      would keep resolving the previous agent.
+  const ownerProfile = useValue(host.state.focusedSessionOwner)?.profile
+  const focusedProfile = useValue(host.state.focusedSessionProfile)
+  const gatewayProfile = useValue(host.state.profile)
+  const currentProfile = String(ownerProfile || focusedProfile || gatewayProfile || 'default').trim() || 'default'
 
   // Re-resolve the agent's identity whenever the focused profile changes.
   useEffect(() => {
     let alive = true
-    resolveAgentIdentity(focusedProfile).then(id => {
+    resolveAgentIdentity(currentProfile).then(id => {
       if (alive) setAgent(id)
     })
     return () => {
       alive = false
     }
-  }, [focusedProfile])
+  }, [currentProfile])
 
   // apply the skin whenever settings OR agent identity change
   useEffect(() => {
