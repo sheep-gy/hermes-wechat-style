@@ -47,6 +47,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Switch,
   Tip
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -65,7 +66,7 @@ const DEFAULT_SETTINGS = {
   enabled: false,
   width: 85, // bubble max-width percent
   me: { name: '我', avatar: null },
-  ai: { name: null, avatar: null } // null = use agent defaults
+  ai: { name: null, avatar: null, follow: true } // null = use agent defaults; follow=true → always track current agent
 }
 
 function loadSettings(storage) {
@@ -186,9 +187,11 @@ function buildCss(settings, agent) {
   const meGlyph = settings.me.avatar ? '""' : cssStr(settings.me.name || '我')
   const meAv = settings.me.avatar ? `url("${settings.me.avatar}")` : 'none'
 
-  const aiName = cssStr(settings.ai.name || agent.name || 'Hermes')
-  // AI-side avatar: user-set wins; otherwise fall back to the agent's own.
-  const aiAvatarFinal = settings.ai.avatar || agent.avatar
+  const aiName = cssStr((settings.ai.follow === false ? settings.ai.name : null) || agent.name || 'Hermes')
+  // AI-side avatar: follow=true → always the agent's own (user-set avatar is
+  // IGNORED so switching agents updates the picture). follow=false → user-set
+  // avatar wins.
+  const aiAvatarFinal = settings.ai.follow === false ? settings.ai.avatar : agent.avatar
   const aiGlyph = aiAvatarFinal ? '""' : cssStr((agent.name || 'H').slice(0, 1).toUpperCase())
   const aiAv = aiAvatarFinal ? `url("${aiAvatarFinal}")` : 'none'
 
@@ -525,11 +528,29 @@ function SettingsDialog({ open, settings, agent, onClose, onSave }) {
             jsxs('div', {
               className: 'grid gap-1.5',
               children: [
-                jsx('div', { className: 'text-sm font-medium', children: 'Agent' }),
+                jsxs('div', {
+                  className: 'flex items-center gap-2',
+                  children: [
+                    jsx('div', { className: 'text-sm font-medium', children: 'Agent' }),
+                    jsx(Switch, {
+                      checked: draft.ai.follow !== false,
+                      onCheckedChange: value => setDraft({ ...draft, ai: { ...draft.ai, follow: value } })
+                    }),
+                    jsx('span', {
+                      className: 'text-xs text-(--ui-text-tertiary)',
+                      children: '跟随当前 Agent'
+                    })
+                  ]
+                }),
+                jsx('div', {
+                  className: 'text-xs text-(--ui-text-tertiary)',
+                  children: '开启后自动显示当前聊天 Agent 的头像和名字，切换 Agent 跟随变化'
+                }),
                 jsx(AvatarPickerRow, { side: 'ai', settings: draft, agent, onChange: setDraft }),
                 jsx(Input, {
                   placeholder: agent.name || 'Agent 的名字',
-                  value: draft.ai.name || '',
+                  value: draft.ai.follow === false ? draft.ai.name || '' : agent.name || '',
+                  disabled: draft.ai.follow !== false,
                   onChange: event => setDraft({ ...draft, ai: { ...draft.ai, name: event.target.value } })
                 })
               ]
