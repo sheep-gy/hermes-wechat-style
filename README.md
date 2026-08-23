@@ -1,4 +1,6 @@
-# 💬 微信风 — Hermes 桌面版微信风格聊天皮肤
+# 💬 hermes-wechat-style
+
+> Hermes 桌面版微信风格聊天皮肤 · WeChat-style chat skin for Hermes Desktop
 
 一个轻量 Hermes 桌面插件，一键把聊天窗口变成**微信桌面版**的样子：
 
