@@ -33,6 +33,7 @@ import {
   host,
   cn,
   haptic,
+  useValue,
   Button,
   Dialog,
   DialogContent,
@@ -86,9 +87,10 @@ function saveSettings(storage, settings) {
 // ============================================================================
 // Agent identity (default avatar + name for the assistant side)
 // ============================================================================
-async function resolveAgentIdentity() {
+async function resolveAgentIdentity(profileName) {
   const profile =
-    String(host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.() || 'default').trim() || 'default'
+    String(profileName || host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.() || 'default').trim() ||
+    'default'
 
   let name = null
   let avatar = null
@@ -110,6 +112,40 @@ async function resolveAgentIdentity() {
   }
 
   return { name: name || profile || 'Hermes', avatar }
+}
+
+/** Fetch { profileName -> { title, avatar } } for EVERY profile, so the session
+ *  list can show each row's owning agent avatar. Cheap idempotent cache. */
+const avatarCache = { at: 0, map: null }
+async function getAllProfileAvatars() {
+  const now = Date.now()
+  if (avatarCache.map && now - avatarCache.at < 60_000) return avatarCache.map
+  try {
+    const list = await host.request('profiles.list', {})
+    const rows = Array.isArray(list?.profiles) ? list.profiles : []
+    const map = {}
+    await Promise.all(
+      rows.map(async row => {
+        const name = String(row?.name || '').trim()
+        if (!name) return
+        let avatar = null
+        if (row?.has_avatar) {
+          try {
+            const asset = await host.request('profiles.get_asset', { name, asset: 'avatar' })
+            if (asset?.found && typeof asset.data === 'string') avatar = asset.data
+          } catch {
+            /* skip */
+          }
+        }
+        map[name] = { title: String(row?.title || row?.name || name).trim(), avatar }
+      })
+    )
+    avatarCache.map = map
+    avatarCache.at = now
+    return map
+  } catch {
+    return {}
+  }
 }
 
 // ============================================================================
@@ -164,8 +200,10 @@ function buildCss(settings, agent) {
   const meAv = settings.me.avatar ? `url("${settings.me.avatar}")` : 'none'
 
   const aiName = cssStr(settings.ai.name || agent.name || 'Hermes')
-  const aiGlyph = settings.ai.avatar ? '""' : cssStr(settings.ai.avatar ? '' : (agent.name || 'H').slice(0, 1).toUpperCase())
-  const aiAv = settings.ai.avatar ? `url("${settings.ai.avatar}")` : 'none'
+  // AI-side avatar: user-set wins; otherwise fall back to the agent's own.
+  const aiAvatarFinal = settings.ai.avatar || agent.avatar
+  const aiGlyph = aiAvatarFinal ? '""' : cssStr((agent.name || 'H').slice(0, 1).toUpperCase())
+  const aiAv = aiAvatarFinal ? `url("${aiAvatarFinal}")` : 'none'
 
   return `
 /* =====================================================================
@@ -343,6 +381,20 @@ function buildCss(settings, agent) {
 
 /* Hide the default "Message from ..." notes we replace. */
 [data-slot="aui_agent-message-note"] { display: none !important; }
+
+/* =====================================================================
+   Session-list row agent avatars (injected by the plugin)
+   ===================================================================== */
+img.wechat-skin-avatar {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: middle;
+  margin-right: 6px;
+  flex: 0 0 auto;
+}
 `
 }
 
@@ -539,26 +591,99 @@ function SettingsDialog({ open, settings, agent, onClose, onSave }) {
 // ============================================================================
 // Toggle chip (statusbar, bottom-right)
 // ============================================================================
+
+/** Inject the owning agent's avatar into every session-list row (title prefix).
+ *  Browser DOM mutation — Hermes re-renders rows on scroll/virtualize, so we
+ *  watch the right sidebar container and add a small <img> before each title. */
+let sessionListObserver = null
+function ensureSessionListAvatars(enabled, profileMap) {
+  if (!enabled || !profileMap) return
+  if (sessionListObserver) return
+
+  const AV_SLOT = 'data-wechat-agent-avatar'
+  const inject = () => {
+    // A session row is any SidebarRowShell whose label text follows an icon
+    // lead. We key on the known row class `group row-hover relative`.
+    document.querySelectorAll('[data-row-actions]').forEach(row => {
+      if (row.closest(`[${AV_SLOT}]`)) return
+      const shell = row.closest('.group.row-hover') || row.parentElement
+      if (!shell) return
+      // Find the profile for this row. Hermes renders a ProfileTag chip inside
+      // the trailing actions for non-default profiles; default rows are the
+      // most common case and map to 'default'. Prefer a data attribute if the
+      // row exposes one; otherwise infer from the ProfileTag text.
+      let profile = 'default'
+      const tag = shell.querySelector('.profile-tag, [data-profile]')
+      const tagText = tag?.getAttribute('data-profile') || tag?.textContent?.trim()
+      if (tagText) profile = tagText
+
+      const info = profileMap[profile]
+      const img = document.createElement('img')
+      img.src = info?.avatar || ''
+      img.alt = info?.title || profile
+      img.title = info?.title || profile
+      img.className = 'wechat-skin-avatar'
+      img.setAttribute(AV_SLOT, '')
+      // Insert into the lead column, before the first code-identifier glyph.
+      const lead = shell.querySelector('.size-full.place-items-center') || shell.firstElementChild
+      if (lead && lead.parentElement && lead.parentElement === shell) {
+        shell.setAttribute(AV_SLOT, '')
+        lead.replaceWith(img)
+      }
+    })
+  }
+  inject()
+  const target = document.querySelector('.sidebar') || document.querySelector('[data-sidebar]') || document.body
+  sessionListObserver = new MutationObserver(() => inject())
+  sessionListObserver.observe(target, { childList: true, subtree: true })
+}
+
+function undoSessionListAvatars() {
+  if (sessionListObserver) {
+    sessionListObserver.disconnect()
+    sessionListObserver = null
+  }
+  document.querySelectorAll('[data-wechat-agent-avatar]').forEach(img => img.remove())
+}
+
 function WeChatToggle({ storage }) {
   const [settings, setSettings] = useState(() => loadSettings(storage))
   const [agent, setAgent] = useState({ name: 'Hermes', avatar: null })
   const [dialogOpen, setDialogOpen] = useState(false)
+  // Reactive: which profile OWNS the focused chat. Follows tab/tile focus, so
+  // switching chats between different agents re-resolves the assistant side.
+  const focusedProfile = useValue(host.state.focusedSessionProfile)
 
-  // resolve the agent identity once (used as defaults for the AI side)
+  // Re-resolve the agent's identity whenever the focused profile changes.
   useEffect(() => {
     let alive = true
-    resolveAgentIdentity().then(id => {
+    resolveAgentIdentity(focusedProfile).then(id => {
       if (alive) setAgent(id)
     })
     return () => {
       alive = false
     }
-  }, [])
+  }, [focusedProfile])
 
-  // apply the skin whenever settings change
+  // Fetch all profile avatars once for the session list, then inject them.
+  useEffect(() => {
+    let alive = true
+    getAllProfileAvatars().then(map => {
+      if (!alive) return
+      ensureSessionListAvatars(settings.enabled, map)
+    })
+    return () => {
+      alive = false
+    }
+  }, [settings.enabled])
+
+  // apply the skin whenever settings OR agent identity change
   useEffect(() => {
     if (settings.enabled) applyWeChatSkin(settings, agent)
-    else removeWeChatSkin()
+    else {
+      removeWeChatSkin()
+      undoSessionListAvatars()
+    }
   }, [settings, agent])
 
   const persist = next => {
