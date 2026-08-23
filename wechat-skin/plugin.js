@@ -424,17 +424,22 @@ function buildCss(settings, agent, profileKey) {
 }
 
 /* =====================================================================
-   Message meta line (currently the built-in timeline timestamp). Rendered
-   by Hermes as [data-slot="timeline-timestamp"]; we restyle it to sit as a
-   small grey line under the bubble, aligned with the message side.
-   Toggled by display.timestamps (config.yaml).
+   Message meta line. Hermes renders the built-in timeline timestamp as
+   [data-slot="timeline-timestamp"] > time[datetime] with MILLIS in the
+   label (source-hardcoded fractionalSecondDigits: 3). We hide the raw
+   text and re-render a trimmed HH:MM:SS from the --wechat-ts custom
+   property that the plugin's READ-ONLY observer writes per element.
    ===================================================================== */
 [data-slot="timeline-timestamp"] {
-  display: block !important;
-  font-size: 0.625rem !important;
-  line-height: 1.4 !important;
-  color: #b0b0b0 !important;
-  opacity: 1 !important;
+  font-size: 0 !important;   /* hide the raw ".123ms" label */
+}
+[data-slot="timeline-timestamp"]::before {
+  content: var(--wechat-ts, "");
+  display: block;
+  font-size: 0.625rem;
+  line-height: 1.4;
+  color: #b0b0b0;
+  letter-spacing: 0.02em;
   margin: 2px 0 0 !important;
 }
 
@@ -462,6 +467,47 @@ function removeWeChatSkin() {
 
 function isWeChatSkinOn() {
   return !!document.getElementById(STYLE_ID)
+}
+
+// ============================================================================
+// READ-ONLY timestamp normalizer. Hermes hardcodes millis into the timestamp
+// label (fractionalSecondDigits: 3 in thread/timestamp.ts). We READ each
+// rendered <time datetime="...">, format it as HH:MM:SS and write it to a CSS
+// custom property ON THE SAME ELEMENT. We never create/move/remove React
+// nodes, so React's reconciler is untouched — this cannot crash sessions.
+// ============================================================================
+let tsObserver = null
+const TS_SLOT = 'data-wechat-ts'
+
+function pad2(n) {
+  return n < 10 ? '0' + n : String(n)
+}
+
+function normalizeTimestampEl(el) {
+  if (el.hasAttribute(TS_SLOT)) return
+  const iso = el.getAttribute('datetime')
+  const date = iso ? new Date(iso) : null
+  el.setAttribute(TS_SLOT, '')
+  el.style.setProperty(
+    '--wechat-ts',
+    JSON.stringify(date && !Number.isNaN(date.getTime()) ? `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}` : '')
+  )
+}
+
+function ensureTimestampObserver(enabled) {
+  if (!enabled) {
+    if (tsObserver) {
+      tsObserver.disconnect()
+      tsObserver = null
+    }
+    return
+  }
+  if (tsObserver) return
+
+  tsObserver = new MutationObserver(() => {
+    document.querySelectorAll('time[datetime]').forEach(normalizeTimestampEl)
+  })
+  tsObserver.observe(document.body, { childList: true, subtree: true })
 }
 
 // ============================================================================
@@ -686,6 +732,34 @@ function SettingsDialog({ open, settings, agent, profileKey, onClose, onSave }) 
 // ============================================================================
 // Toggle chip (statusbar, bottom-right)
 // ============================================================================
+// ============================================================================
+// Session meta badge (statusbar): current model + focused-session tokens.
+// Pure reactive SDK atoms — no DOM mutation, zero crash risk.
+// ============================================================================
+function SessionMetaBadge() {
+  const model = useValue(host.state.model)
+  const usage = useValue(host.state.focusedUsage)
+  const used = usage?.context_used
+  const max = usage?.context_max
+
+  const fmtK = n => (Number.isFinite(n) ? (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : null)
+
+  return jsx(Tip, {
+    label: '当前会话模型与上下文用量',
+    children: jsxs('span', {
+      className: 'inline-flex h-full items-center gap-1 px-2 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)',
+      children: [
+        model ? jsx('span', { children: model }) : null,
+        Number.isFinite(used) && Number.isFinite(max) && max > 0
+          ? jsxs('span', { children: ['· ', fmtK(used), '/', fmtK(max), ' tok'] })
+          : Number.isFinite(used)
+            ? jsxs('span', { children: ['· ', fmtK(used), ' tok'] })
+            : null
+      ]
+    })
+  })
+}
+
 function WeChatToggle({ storage }) {
   const [settings, setSettings] = useState(() => loadSettings(storage))
   const [agent, setAgent] = useState({ name: 'Hermes', avatar: null })
@@ -718,8 +792,13 @@ function WeChatToggle({ storage }) {
 
   // apply the skin whenever settings OR agent identity change
   useEffect(() => {
-    if (settings.enabled) applyWeChatSkin(settings, agent, normalizeProfile(currentProfile))
-    else removeWeChatSkin()
+    if (settings.enabled) {
+      applyWeChatSkin(settings, agent, normalizeProfile(currentProfile))
+      ensureTimestampObserver(true)
+    } else {
+      removeWeChatSkin()
+      ensureTimestampObserver(false)
+    }
   }, [settings, agent, currentProfile])
 
   const persist = next => {
@@ -749,6 +828,9 @@ function WeChatToggle({ storage }) {
 
   return jsxs(Fragment, {
     children: [
+      // session meta badge: current model + focused-session token usage
+      settings.enabled &&
+        jsx(SessionMetaBadge, {}),
       jsx(Tip, {
         label: settings.enabled ? '微信风已开启 — 右键打开设置' : '点击切换微信风界面，右键打开设置',
         children: jsx('button', {
