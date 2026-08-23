@@ -93,21 +93,34 @@ function saveSettings(storage, settings) {
 // ============================================================================
 // Agent identity (default avatar + name for the assistant side)
 // ============================================================================
+// Resolve which PROFILE owns the chat the user is looking at. Prefer the
+// connection-qualified owner (matches hermes-bots); fall back to the profile
+// ladder for older desktops.
+function focusedOwnerProfile() {
+  const owner = host.state.focusedSessionOwner?.get?.()
+  const name = String(owner?.profile || '').trim()
+  if (name) return name
+  return String(host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.() || 'default').trim() || 'default'
+}
+
+function normalizeProfile(p) {
+  return String(p || '').trim().toLowerCase()
+}
+
 async function resolveAgentIdentity(profileName) {
-  const profile =
-    String(profileName || host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.() || 'default').trim() ||
-    'default'
+  const profile = String(profileName || focusedOwnerProfile()).trim() || 'default'
+  const profileKey = normalizeProfile(profile)
 
   let name = null
   let avatar = null
 
   try {
     const list = await host.request('profiles.list', {})
-    const row = (Array.isArray(list?.profiles) ? list.profiles : []).find(p => p?.name === profile)
+    const row = (Array.isArray(list?.profiles) ? list.profiles : []).find(p => normalizeProfile(p?.name) === profileKey)
     name = String(row?.title || row?.name || '').trim() || null
     if (row?.has_avatar) {
       try {
-        const asset = await host.request('profiles.get_asset', { name: profile, asset: 'avatar' })
+        const asset = await host.request('profiles.get_asset', { name: row?.name || profile, asset: 'avatar' })
         if (asset?.found && typeof asset.data === 'string') avatar = asset.data
       } catch {
         /* older gateway — default avatar stays */
@@ -569,7 +582,9 @@ function WeChatToggle({ storage }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   // Reactive: which profile OWNS the focused chat. Follows tab/tile focus, so
   // switching chats between different agents re-resolves the assistant side.
-  const focusedProfile = useValue(host.state.focusedSessionProfile)
+  // focusedSessionOwner is the connection-qualified owner (matches hermes-bots);
+  // focusedSessionProfile is the compatibility ladder on older desktops.
+  const focusedProfile = useValue(host.state.focusedSessionOwner)?.profile || useValue(host.state.focusedSessionProfile)
 
   // Re-resolve the agent's identity whenever the focused profile changes.
   useEffect(() => {
