@@ -1,17 +1,20 @@
 /**
- * WeChat-style Chat Skin for Hermes Desktop
+ * 微信风 Chat Skin for Hermes Desktop
  *
  * One click on the "💬 微信风" toggle (bottom statusbar chip) switches the CURRENT
  * chat thread to a WeChat look:
  *   - your messages on the RIGHT (green bubble, avatar + name on the right)
  *   - assistant messages on the LEFT  (white bubble, avatar + name on the left)
  * RIGHT-CLICK the chip to open settings: pick avatars (upload an image or use
- * the agent's own avatar) and names for both sides.
+ * the agent's own avatar), names, and bubble width for both sides.
  * Click again to restore the default Hermes look.
  *
- * Pure CSS injection + reactive settings. The plugin owns a settings object
- * (ctx.storage) and appends/removes one <style id="wechat-skin"> tag. Never
- * touches app source, so Hermes updates are safe.
+ * PURE CSS. This plugin NEVER mutates the React-managed DOM (no replaceWith /
+ * insertBefore / setAttribute on app nodes) — doing so makes React throw
+ * `insertBefore` errors and blank the sessions list, as earlier versions did.
+ * Everything is achieved by injecting one <style> tag plus CSS custom
+ * properties; avatars/names are pseudo-elements via `content:`/`background:`.
+ * As a result it survives Hermes updates and hot-reloads cleanly.
  *
  * DOM facts (verified in apps/desktop/src/components/assistant-ui/thread/):
  *   - user message: StickyHumanMessageContainer renders a Fragment:
@@ -24,6 +27,9 @@
  *     must be stripped or the message "pins" to the top of the scroller).
  *   - assistant message: <div data-role="assistant" data-slot="aui_assistant-message-root">
  *       with content [data-slot="aui_assistant-message-content"].
+ *   - Hermes clamps long user messages to ~2 lines with a bottom fade
+ *     (`.sticky-human-clamp[data-clamped='true']` uses mask-image). We force
+ *     that off so long messages stay fully readable.
  *
  * Install:  <HERMES_HOME>/desktop-plugins/wechat-skin/plugin.js
  * Then:     Ctrl/Cmd+K -> "Reload desktop plugins"
@@ -53,8 +59,8 @@ const STYLE_ID = 'wechat-skin-style'
 // Settings model
 // ============================================================================
 // me  — the human side. name defaults to "我", avatar to the green "我" tile.
-// ai  — the agent side. name/avatar default to the REAL agent identity
-//       (profiles.list / profiles.get_asset), falling back to "Hermes"/"H".
+// ai  — the agent side. name/avatar default to the REAL agent identity of the
+//       focused session (profiles.list / profiles.get_asset).
 const DEFAULT_SETTINGS = {
   enabled: false,
   width: 85, // bubble max-width percent
@@ -112,40 +118,6 @@ async function resolveAgentIdentity(profileName) {
   }
 
   return { name: name || profile || 'Hermes', avatar }
-}
-
-/** Fetch { profileName -> { title, avatar } } for EVERY profile, so the session
- *  list can show each row's owning agent avatar. Cheap idempotent cache. */
-const avatarCache = { at: 0, map: null }
-async function getAllProfileAvatars() {
-  const now = Date.now()
-  if (avatarCache.map && now - avatarCache.at < 60_000) return avatarCache.map
-  try {
-    const list = await host.request('profiles.list', {})
-    const rows = Array.isArray(list?.profiles) ? list.profiles : []
-    const map = {}
-    await Promise.all(
-      rows.map(async row => {
-        const name = String(row?.name || '').trim()
-        if (!name) return
-        let avatar = null
-        if (row?.has_avatar) {
-          try {
-            const asset = await host.request('profiles.get_asset', { name, asset: 'avatar' })
-            if (asset?.found && typeof asset.data === 'string') avatar = asset.data
-          } catch {
-            /* skip */
-          }
-        }
-        map[name] = { title: String(row?.title || row?.name || name).trim(), avatar }
-      })
-    )
-    avatarCache.map = map
-    avatarCache.at = now
-    return map
-  } catch {
-    return {}
-  }
 }
 
 // ============================================================================
@@ -222,20 +194,35 @@ function buildCss(settings, agent) {
   background: transparent !important;
 }
 
+/* Turn off Hermes' "clamp long user messages to ~2 lines + bottom fade".
+   Without this the last line of a long prompt is masked/faded and the bubble
+   is clamped, which is exactly the "long message last line fades out" bug. */
+.sticky-human-clamp {
+  max-height: none !important;
+  overflow: visible !important;
+  cursor: default !important;
+}
+.sticky-human-clamp[data-clamped='true'] {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
 /* =====================================================================
    USER  (right side)
    ===================================================================== */
 [data-role="user"] {
   align-self: flex-end !important;
-  padding: 4px 64px 14px 16px !important;   /* right gutter = avatar+name */
+  /* padding-top reserves space for the small name label so it never overlaps
+     the previous message ("first line occluded" bug). */
+  padding: 22px 64px 14px 16px !important;   /* 64px right gutter = avatar */
 }
 
-/* avatar — right gutter, top-aligned with the first bubble line */
+/* avatar — green, right gutter, below the name */
 [data-role="user"]::after {
   content: ${meGlyph};
   position: absolute;
   right: 10px;
-  top: 6px;
+  top: 26px;
   width: 40px;
   height: 40px;
   border-radius: 6px;
@@ -251,22 +238,24 @@ function buildCss(settings, agent) {
   box-shadow: 0 1px 2px rgba(0,0,0,.12);
 }
 
-/* name — small grey, above the avatar */
+/* name — small grey, right-aligned, sits in the reserved top padding (no bg) */
 [data-role="user"]::before {
   content: ${meName};
   position: absolute;
   right: 10px;
-  top: -8px;
+  top: 4px;
   width: 40px;
   font-size: 11px;
   line-height: 1.2;
   color: #999;
   text-align: center;
+  background: transparent !important;
+  border: none !important;
 }
 
 /* bubble — green, capped width, pushed to the right. Do NOT touch the
    bubble's display (it is a flex-col); only its alignment + surface.
-   width:auto keeps SHORT messages narrow; max-widith caps LONG ones. */
+   width:auto keeps SHORT messages narrow; max-width caps LONG ones. */
 [data-role="user"] .composer-human-message {
   margin-left: auto !important;
   max-width: ${bubbleW} !important;
@@ -317,15 +306,15 @@ function buildCss(settings, agent) {
    ===================================================================== */
 [data-role="assistant"] {
   align-self: flex-start !important;
-  padding: 4px 16px 14px 64px !important;   /* left gutter = avatar+name */
+  padding: 22px 16px 14px 64px !important;   /* 64px left gutter = avatar */
 }
 
-/* avatar — left gutter */
+/* avatar — left gutter, below the name */
 [data-role="assistant"]::before {
   content: ${aiGlyph};
   position: absolute;
   left: 10px;
-  top: 6px;
+  top: 26px;
   width: 40px;
   height: 40px;
   border-radius: 6px;
@@ -341,18 +330,20 @@ function buildCss(settings, agent) {
   box-shadow: 0 1px 2px rgba(0,0,0,.12);
 }
 
-/* name — small grey, above the avatar */
+/* name — small grey, left-aligned, in the reserved top padding (no bg) */
 [data-role="assistant"]::after {
   content: ${aiName};
   position: absolute;
   left: 10px;
-  top: -8px;
+  top: 4px;
   width: 40px;
   font-size: 11px;
   line-height: 1.2;
   color: #999;
   text-align: center;
   white-space: nowrap;
+  background: transparent !important;
+  border: none !important;
 }
 
 /* bubble — white, capped width (same adaptive width as the user bubble) */
@@ -381,20 +372,6 @@ function buildCss(settings, agent) {
 
 /* Hide the default "Message from ..." notes we replace. */
 [data-slot="aui_agent-message-note"] { display: none !important; }
-
-/* =====================================================================
-   Session-list row agent avatars (injected by the plugin)
-   ===================================================================== */
-img.wechat-skin-avatar {
-  display: inline-block;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  object-fit: cover;
-  vertical-align: middle;
-  margin-right: 6px;
-  flex: 0 0 auto;
-}
 `
 }
 
@@ -449,28 +426,20 @@ function AvatarPickerRow({ side, settings, agent, onChange }) {
   return jsxs('div', {
     className: 'flex items-center gap-3',
     children: [
-      // avatar preview (40px, same style as the chat)
       jsx('div', {
-        className: 'size-12 shrink-0 overflow-hidden rounded-md text-center text-sm font-semibold text-white shadow-sm',
+        className: 'grid size-12 shrink-0 place-items-center overflow-hidden rounded-md text-sm font-semibold text-white shadow-sm',
         style: {
           backgroundColor: isMe ? '#07C160' : '#576B95',
           backgroundImage: preview ? `url("${preview}")` : undefined,
           backgroundSize: 'cover',
-          backgroundPosition: 'center',
-          lineHeight: '3rem'
+          backgroundPosition: 'center'
         },
-        children: preview ? undefined : glyph
+        children: preview ? null : glyph
       }),
       jsxs('div', {
         className: 'flex flex-col gap-1.5',
         children: [
-          jsx('input', {
-            type: 'file',
-            accept: 'image/*',
-            className: 'hidden',
-            ref: fileRef,
-            onChange: pick
-          }),
+          jsx('input', { type: 'file', accept: 'image/*', className: 'hidden', ref: fileRef, onChange: pick }),
           jsxs('div', {
             className: 'flex items-center gap-2',
             children: [
@@ -489,7 +458,10 @@ function AvatarPickerRow({ side, settings, agent, onChange }) {
                 })
             ]
           }),
-          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: isMe ? '你是绿色头像' : 'Agent 是蓝色头像' })
+          jsx('div', {
+            className: 'text-xs text-(--ui-text-tertiary)',
+            children: isMe ? '你是绿色头像' : 'Agent 是蓝色头像'
+          })
         ]
       })
     ]
@@ -591,61 +563,6 @@ function SettingsDialog({ open, settings, agent, onClose, onSave }) {
 // ============================================================================
 // Toggle chip (statusbar, bottom-right)
 // ============================================================================
-
-/** Inject the owning agent's avatar into every session-list row (title prefix).
- *  Browser DOM mutation — Hermes re-renders rows on scroll/virtualize, so we
- *  watch the right sidebar container and add a small <img> before each title. */
-let sessionListObserver = null
-function ensureSessionListAvatars(enabled, profileMap) {
-  if (!enabled || !profileMap) return
-  if (sessionListObserver) return
-
-  const AV_SLOT = 'data-wechat-agent-avatar'
-  const inject = () => {
-    // A session row is any SidebarRowShell whose label text follows an icon
-    // lead. We key on the known row class `group row-hover relative`.
-    document.querySelectorAll('[data-row-actions]').forEach(row => {
-      if (row.closest(`[${AV_SLOT}]`)) return
-      const shell = row.closest('.group.row-hover') || row.parentElement
-      if (!shell) return
-      // Find the profile for this row. Hermes renders a ProfileTag chip inside
-      // the trailing actions for non-default profiles; default rows are the
-      // most common case and map to 'default'. Prefer a data attribute if the
-      // row exposes one; otherwise infer from the ProfileTag text.
-      let profile = 'default'
-      const tag = shell.querySelector('.profile-tag, [data-profile]')
-      const tagText = tag?.getAttribute('data-profile') || tag?.textContent?.trim()
-      if (tagText) profile = tagText
-
-      const info = profileMap[profile]
-      const img = document.createElement('img')
-      img.src = info?.avatar || ''
-      img.alt = info?.title || profile
-      img.title = info?.title || profile
-      img.className = 'wechat-skin-avatar'
-      img.setAttribute(AV_SLOT, '')
-      // Insert into the lead column, before the first code-identifier glyph.
-      const lead = shell.querySelector('.size-full.place-items-center') || shell.firstElementChild
-      if (lead && lead.parentElement && lead.parentElement === shell) {
-        shell.setAttribute(AV_SLOT, '')
-        lead.replaceWith(img)
-      }
-    })
-  }
-  inject()
-  const target = document.querySelector('.sidebar') || document.querySelector('[data-sidebar]') || document.body
-  sessionListObserver = new MutationObserver(() => inject())
-  sessionListObserver.observe(target, { childList: true, subtree: true })
-}
-
-function undoSessionListAvatars() {
-  if (sessionListObserver) {
-    sessionListObserver.disconnect()
-    sessionListObserver = null
-  }
-  document.querySelectorAll('[data-wechat-agent-avatar]').forEach(img => img.remove())
-}
-
 function WeChatToggle({ storage }) {
   const [settings, setSettings] = useState(() => loadSettings(storage))
   const [agent, setAgent] = useState({ name: 'Hermes', avatar: null })
@@ -665,25 +582,10 @@ function WeChatToggle({ storage }) {
     }
   }, [focusedProfile])
 
-  // Fetch all profile avatars once for the session list, then inject them.
-  useEffect(() => {
-    let alive = true
-    getAllProfileAvatars().then(map => {
-      if (!alive) return
-      ensureSessionListAvatars(settings.enabled, map)
-    })
-    return () => {
-      alive = false
-    }
-  }, [settings.enabled])
-
   // apply the skin whenever settings OR agent identity change
   useEffect(() => {
     if (settings.enabled) applyWeChatSkin(settings, agent)
-    else {
-      removeWeChatSkin()
-      undoSessionListAvatars()
-    }
+    else removeWeChatSkin()
   }, [settings, agent])
 
   const persist = next => {
@@ -723,7 +625,7 @@ function WeChatToggle({ storage }) {
             'inline-flex h-full items-center gap-1 px-2 text-[0.6875rem] transition-colors',
             settings.enabled
               ? 'text-(--ui-accent) font-semibold'
-              : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
+              : 'text-(--ui-text-quaternary) hover:bg-(--chrome-action-hover) hover:text-foreground'
           ),
           title: settings.enabled ? '微信风已开启（右键：设置）' : '切换为微信风界面（右键：设置）',
           children: jsxs('span', {
@@ -778,7 +680,10 @@ export default {
           } else {
             const s = ctx.storage.get('settings', null) || { ...DEFAULT_SETTINGS }
             ctx.storage.set('settings', { ...s, enabled: true })
-            applyWeChatSkin({ ...s, enabled: true }, { name: 'Hermes', avatar: null })
+            const profile = host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.()
+            void resolveAgentIdentity(profile).then(id => {
+              applyWeChatSkin({ ...s, enabled: true }, id)
+            })
             host.notify({ kind: 'info', message: '已切换为微信风界面' })
           }
         }
