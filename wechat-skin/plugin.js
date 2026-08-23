@@ -66,7 +66,11 @@ const DEFAULT_SETTINGS = {
   enabled: false,
   width: 85, // bubble max-width percent
   me: { name: '我', avatar: null },
-  ai: { name: null, avatar: null, follow: true } // null = use agent defaults; follow=true → always track current agent
+  // Per-agent overrides. byAgent[normalizedProfile] = { follow, name, avatar }.
+  //   follow: true  → show the LIVE agent (name/avatar ignored)
+  //   follow: false → show the manual name/avatar set for THAT agent
+  // Any profile without an entry defaults to follow:true.
+  ai: { byAgent: {} }
 }
 
 function loadSettings(storage) {
@@ -78,12 +82,41 @@ function loadSettings(storage) {
       ...raw,
       width: Number.isFinite(width) && width >= 40 && width <= 95 ? width : DEFAULT_SETTINGS.width,
       me: { ...DEFAULT_SETTINGS.me, ...(raw.me || {}) },
-      ai: { ...DEFAULT_SETTINGS.ai, ...(raw.ai || {}) }
+      ai: normalizeAi(raw.ai, DEFAULT_SETTINGS.ai)
     }
   }
   // legacy single-boolean storage from v1
   const legacy = storage.get('enabled', null)
   return legacy === null ? { ...DEFAULT_SETTINGS } : { ...DEFAULT_SETTINGS, enabled: !!legacy }
+}
+
+// Coerce the ai config for any shape (legacy single { follow, name, avatar },
+// or the new { byAgent } map). Keeps only valid per-profile entries.
+function normalizeAi(raw, dflt) {
+  const fallback = { ...dflt }
+  if (!raw || typeof raw !== 'object') return fallback
+  if (Array.isArray(raw.byAgent)) return fallback
+
+  // New shape: { byAgent: {...} }
+  if (raw.byAgent && typeof raw.byAgent === 'object') {
+    const byAgent = {}
+    for (const [key, val] of Object.entries(raw.byAgent)) {
+      byAgent[key] = {
+        follow: val?.follow !== false,
+        name: typeof val?.name === 'string' ? val.name : '',
+        avatar: typeof val?.avatar === 'string' && val.avatar ? val.avatar : null
+      }
+    }
+    return { byAgent }
+  }
+
+  // Legacy single-agent shape: { follow, name, avatar } → apply to profile 'default'
+  const entry = {
+    follow: raw.follow !== false,
+    name: typeof raw.name === 'string' ? raw.name : '',
+    avatar: typeof raw.avatar === 'string' && raw.avatar ? raw.avatar : null
+  }
+  return { byAgent: { default: entry } }
 }
 
 function saveSettings(storage, settings) {
@@ -181,18 +214,20 @@ function cssStr(s) {
   return JSON.stringify(s || '')
 }
 
-function buildCss(settings, agent) {
+function buildCss(settings, agent, profileKey) {
   const bubbleW = `${settings.width}%`
   const meName = cssStr(settings.me.name || '我')
   const meGlyph = settings.me.avatar ? '""' : cssStr(settings.me.name || '我')
   const meAv = settings.me.avatar ? `url("${settings.me.avatar}")` : 'none'
 
-  const aiName = cssStr((settings.ai.follow === false ? settings.ai.name : null) || agent.name || 'Hermes')
-  // AI-side avatar: follow=true → always the agent's own (user-set avatar is
-  // IGNORED so switching agents updates the picture). follow=false → user-set
-  // avatar wins.
-  const aiAvatarFinal = settings.ai.follow === false ? settings.ai.avatar : agent.avatar
-  const aiGlyph = aiAvatarFinal ? '""' : cssStr((agent.name || 'H').slice(0, 1).toUpperCase())
+  // Per-agent AI config: default follow (show live agent); only use manual
+  // name/avatar when that agent has follow=false.
+  const cfg = settings.ai?.byAgent?.[profileKey]
+  const follow = cfg ? cfg.follow !== false : true
+  const displayName = follow ? agent.name : (cfg.name || agent.name) || 'Hermes'
+  const aiName = cssStr(displayName)
+  const aiAvatarFinal = follow ? agent.avatar : (cfg.avatar || agent.avatar)
+  const aiGlyph = aiAvatarFinal ? '""' : cssStr((displayName || 'H').charAt(0) || 'H')
   const aiAv = aiAvatarFinal ? `url("${aiAvatarFinal}")` : 'none'
 
   return `
@@ -396,12 +431,12 @@ function buildCss(settings, agent) {
 // ============================================================================
 // Style injection helpers
 // ============================================================================
-function applyWeChatSkin(settings, agent) {
+function applyWeChatSkin(settings, agent, profileKey) {
   const existing = document.getElementById(STYLE_ID)
   if (existing) existing.remove()
   const style = document.createElement('style')
   style.id = STYLE_ID
-  style.textContent = buildCss(settings, agent)
+  style.textContent = buildCss(settings, agent, profileKey)
   document.head.appendChild(style)
 }
 
@@ -417,29 +452,54 @@ function isWeChatSkinOn() {
 // ============================================================================
 // Settings dialog — right-click the chip to open
 // ============================================================================
-function AvatarPickerRow({ side, settings, agent, onChange }) {
+// For the AGENT side: reads that agent's config (byAgent[profileKey]) and, on
+// upload/rename, writes to it AND flips follow to false (so this agent stops
+// tracking the live agent and keeps the manual look). 'me' side keeps the old
+// flat behavior.
+function AvatarPickerRow({ side, settings, agent, profileKey, onChange }) {
   const fileRef = useRef(null)
   const isMe = side === 'me'
-  const avatar = isMe ? settings.me.avatar : settings.ai.avatar
-  const name = isMe ? settings.me.name : settings.ai.name
+  const cfg = isMe ? null : settings.ai?.byAgent?.[profileKey]
+  const follow = isMe ? false : cfg ? cfg.follow !== false : true
+
+  const avatar = isMe ? settings.me.avatar : cfg?.avatar || null
+  const name = isMe ? settings.me.name : cfg?.name || ''
   const defaultAvatar = isMe ? null : agent.avatar
-  const glyph = isMe ? (name || '我').slice(0, 1) : (name || agent.name || 'H').slice(0, 1)
+  const glyph = (name || (isMe ? '我' : agent.name) || 'H').slice(0, 1) || 'H'
+
+  const setAgentEntry = updater => {
+    const prev = settings.ai?.byAgent?.[profileKey] || { follow: true, name: '', avatar: null }
+    onChange({
+      ...settings,
+      ai: { ...settings.ai, byAgent: { ...settings.ai.byAgent, [profileKey]: { ...prev, follow: false, ...updater() } } }
+    })
+  }
 
   const pick = async event => {
     const file = event.target.files?.[0]
     if (!file) return
     try {
       const dataUrl = await fileToAvatarDataUrl(file)
-      onChange({ ...settings, [side]: { ...settings[side], avatar: dataUrl } })
+      if (isMe) {
+        onChange({ ...settings, me: { ...settings.me, avatar: dataUrl } })
+      } else {
+        setAgentEntry(() => ({ avatar: dataUrl }))
+      }
       haptic('tap')
     } catch {
       host.notify({ kind: 'error', message: '头像读取失败，请换一张图片' })
     }
   }
 
-  const clear = () => onChange({ ...settings, [side]: { ...settings[side], avatar: null } })
+  const clear = () => {
+    if (isMe) {
+      onChange({ ...settings, me: { ...settings.me, avatar: null } })
+    } else {
+      setAgentEntry(() => ({ avatar: null, follow: true }))
+    }
+  }
 
-  const preview = avatar || (isMe ? null : defaultAvatar)
+  const preview = avatar || (isMe ? null : (follow ? defaultAvatar : null))
 
   return jsxs('div', {
     className: 'flex items-center gap-3',
@@ -478,7 +538,7 @@ function AvatarPickerRow({ side, settings, agent, onChange }) {
           }),
           jsx('div', {
             className: 'text-xs text-(--ui-text-tertiary)',
-            children: isMe ? '你是绿色头像' : 'Agent 是蓝色头像'
+            children: isMe ? '你是绿色头像' : follow ? '跟随当前 Agent 的头像' : '此 Agent 使用自定义头像'
           })
         ]
       })
@@ -486,7 +546,7 @@ function AvatarPickerRow({ side, settings, agent, onChange }) {
   })
 }
 
-function SettingsDialog({ open, settings, agent, onClose, onSave }) {
+function SettingsDialog({ open, settings, agent, profileKey, onClose, onSave }) {
   const [draft, setDraft] = useState(settings)
 
   useEffect(() => {
@@ -533,8 +593,14 @@ function SettingsDialog({ open, settings, agent, onClose, onSave }) {
                   children: [
                     jsx('div', { className: 'text-sm font-medium', children: 'Agent' }),
                     jsx(Switch, {
-                      checked: draft.ai.follow !== false,
-                      onCheckedChange: value => setDraft({ ...draft, ai: { ...draft.ai, follow: value } })
+                      checked: (draft.ai?.byAgent?.[profileKey]?.follow ?? true) !== false,
+                      onCheckedChange: value => {
+                        const prev = draft.ai?.byAgent?.[profileKey] || { follow: true, name: '', avatar: null }
+                        setDraft({
+                          ...draft,
+                          ai: { ...draft.ai, byAgent: { ...draft.ai.byAgent, [profileKey]: { ...prev, follow: value } } }
+                        })
+                      }
                     }),
                     jsx('span', {
                       className: 'text-xs text-(--ui-text-tertiary)',
@@ -544,14 +610,21 @@ function SettingsDialog({ open, settings, agent, onClose, onSave }) {
                 }),
                 jsx('div', {
                   className: 'text-xs text-(--ui-text-tertiary)',
-                  children: '开启后自动显示当前聊天 Agent 的头像和名字，切换 Agent 跟随变化'
+                  children:
+                    '开启后自动显示当前聊天 Agent 的头像和名字；上传头像或改名即关闭跟随，仅此 Agent 生效'
                 }),
-                jsx(AvatarPickerRow, { side: 'ai', settings: draft, agent, onChange: setDraft }),
+                jsx(AvatarPickerRow, { side: 'ai', settings: draft, agent, profileKey, onChange: setDraft }),
                 jsx(Input, {
                   placeholder: agent.name || 'Agent 的名字',
-                  value: draft.ai.follow === false ? draft.ai.name || '' : agent.name || '',
-                  disabled: draft.ai.follow !== false,
-                  onChange: event => setDraft({ ...draft, ai: { ...draft.ai, name: event.target.value } })
+                  value: (draft.ai?.byAgent?.[profileKey]?.follow ?? true) !== false ? agent.name || '' : draft.ai?.byAgent?.[profileKey]?.name || '',
+                  disabled: (draft.ai?.byAgent?.[profileKey]?.follow ?? true) !== false,
+                  onChange: event => {
+                    const prev = draft.ai?.byAgent?.[profileKey] || { follow: true, name: '', avatar: null }
+                    setDraft({
+                      ...draft,
+                      ai: { ...draft.ai, byAgent: { ...draft.ai.byAgent, [profileKey]: { ...prev, follow: false, name: event.target.value } } }
+                    })
+                  }
                 })
               ]
             }),
@@ -631,9 +704,9 @@ function WeChatToggle({ storage }) {
 
   // apply the skin whenever settings OR agent identity change
   useEffect(() => {
-    if (settings.enabled) applyWeChatSkin(settings, agent)
+    if (settings.enabled) applyWeChatSkin(settings, agent, normalizeProfile(currentProfile))
     else removeWeChatSkin()
-  }, [settings, agent])
+  }, [settings, agent, currentProfile])
 
   const persist = next => {
     setSettings(next)
@@ -688,6 +761,7 @@ function WeChatToggle({ storage }) {
         open: dialogOpen,
         settings,
         agent,
+        profileKey: normalizeProfile(currentProfile),
         onClose: () => setDialogOpen(false),
         onSave: saveDialog
       })
@@ -729,7 +803,7 @@ export default {
             ctx.storage.set('settings', { ...s, enabled: true })
             const profile = host.state.focusedSessionProfile?.get?.() || host.state.profile?.get?.()
             void resolveAgentIdentity(profile).then(id => {
-              applyWeChatSkin({ ...s, enabled: true }, id)
+              applyWeChatSkin({ ...s, enabled: true }, id, normalizeProfile(profile || 'default'))
             })
             host.notify({ kind: 'info', message: '已切换为微信风界面' })
           }
