@@ -423,6 +423,21 @@ function buildCss(settings, agent, profileKey) {
   border-left: 0;
 }
 
+/* =====================================================================
+   Message meta line (currently the built-in timeline timestamp). Rendered
+   by Hermes as [data-slot="timeline-timestamp"]; we restyle it to sit as a
+   small grey line under the bubble, aligned with the message side.
+   Toggled by display.timestamps (config.yaml).
+   ===================================================================== */
+[data-slot="timeline-timestamp"] {
+  display: block !important;
+  font-size: 0.625rem !important;
+  line-height: 1.4 !important;
+  color: #b0b0b0 !important;
+  opacity: 1 !important;
+  margin: 2px 0 0 !important;
+}
+
 /* Hide the default "Message from ..." notes we replace. */
 [data-slot="aui_agent-message-note"] { display: none !important; }
 `
@@ -604,14 +619,13 @@ function SettingsDialog({ open, settings, agent, profileKey, onClose, onSave }) 
                     }),
                     jsx('span', {
                       className: 'text-xs text-(--ui-text-tertiary)',
-                      children: '跟随当前 Agent'
+                      children: '当前 Agent 自定义'
                     })
                   ]
                 }),
                 jsx('div', {
                   className: 'text-xs text-(--ui-text-tertiary)',
-                  children:
-                    '开启后自动显示当前聊天 Agent 的头像和名字；上传头像或改名即关闭跟随，仅此 Agent 生效'
+                  children: '开启后此 Agent 使用自定义头像和名字；关闭则跟随其真实身份'
                 }),
                 jsx(AvatarPickerRow, { side: 'ai', settings: draft, agent, profileKey, onChange: setDraft }),
                 jsx(Input, {
