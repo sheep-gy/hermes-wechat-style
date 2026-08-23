@@ -221,16 +221,19 @@ function cssStr(s) {
 function buildCss(settings, agent, profileKey) {
   const bubbleW = `${settings.width}%`
   // Timestamp styling is opt-in via the settings toggle.
+  // LAYOUT GOAL: timestamps only live on the line UNDER the bubble. Any stamp
+  // rendered INSIDE message content (tool runs, part-level) is reduced to the
+  // copy tag alone; the stamp outside the content container (the bubble-bottom
+  // line) shows "HH:MM:SS [→ HH:MM:SS] ⧉复制" in one inline row.
   const tsCss = settings.showTimestamps
     ? `
-/* Hide the raw millis label entirely, then re-draw a trimmed HH:MM:SS from
-   the --wechat-ts custom property that the plugin's read-only observer sets
-   on each <time> element itself (vars do NOT inherit upwards, so the
-   ::before must live on the same element that carries the variable).
-   Both <time>s (start / completed) render INLINE on one line; the arrow
-   between them comes from the second stamp's ::before ("→ "). */
+/* ---- base: hide raw millis text everywhere, keep inline layout ---- */
 [data-slot="timeline-timestamp"] {
-  font-size: 0 !important;   /* raw ".123ms" label becomes invisible */
+  display: inline-flex !important;
+  align-items: center;
+  gap: 0.25em;
+  font-size: 0 !important;   /* raw ".123ms" label invisible */
+  flex-wrap: wrap;
 }
 [data-slot="timeline-timestamp"] time[datetime] {
   display: inline !important;
@@ -242,14 +245,11 @@ function buildCss(settings, agent, profileKey) {
   color: #b0b0b0;
   letter-spacing: 0.02em;
 }
-/* second (completed) stamp gets an arrow prefix */
 [data-slot="timeline-timestamp"] time[datetime]:not(:first-child)::before {
   content: "→ " var(--wechat-ts, "");
 }
-/* COPY tag: drawn purely with CSS on the FIRST time element's ::after (the
-   span is font-size:0 so the tag's own size must be re-declared). Clicking
-   it hits the <time> element — the plugin's delegated listener copies the
-   nearest message's text. No nodes are created or moved. */
+
+/* ---- copy tag on every stamp (both inside content and under bubble) ---- */
 [data-slot="timeline-timestamp"] time[datetime]:first-child {
   cursor: pointer;
   font-size: 0 !important;
@@ -260,7 +260,7 @@ function buildCss(settings, agent, profileKey) {
   line-height: 1.4;
   color: #9aa0a6;
   letter-spacing: 0.02em;
-  margin-left: 0.5em;
+  margin-left: 0.4em;
   padding: 0 0.3em;
   border: 1px solid #e0e0e0;
   border-radius: 3px;
@@ -271,9 +271,20 @@ function buildCss(settings, agent, profileKey) {
   background: rgba(0,0,0,0.08);
   color: #333;
 }
+
+/* ---- stamps INSIDE the bubble content: time hidden, copy tag only ---- */
+[data-slot="aui_assistant-message-content"] [data-slot="timeline-timestamp"] time[datetime]::before,
+.composer-human-message [data-slot="timeline-timestamp"] time[datetime]::before,
+[data-slot="aui_assistant-message-content"] [data-slot="timeline-timestamp"] time[datetime]:not(:first-child)::before {
+  content: none !important;
+}
+[data-slot="aui_assistant-message-content"] [data-slot="timeline-timestamp"] time[datetime]:not(:first-child),
+.composer-human-message [data-slot="timeline-timestamp"] time[datetime]:not(:first-child) {
+  display: none !important;
+}
 `
     : `
-/* Toggle off → no timestamps at all under the bubbles. */
+/* Toggle off → no timestamps at all. */
 [data-slot="timeline-timestamp"] { display: none !important; }
 `
   const meName = cssStr(settings.me.name || '我')
@@ -952,6 +963,17 @@ function WeChatToggle({ storage }) {
       ensureCopyListener(false)
     }
   }, [settings, agent, currentProfile])
+
+  // When the user turns the timestamp toggle ON, ALSO flip the backend config
+  // of the CURRENT profile (so its gateway renders timeline stamps wherever
+  // the UI goes; other profiles were pre-opened via hermes config set CLI).
+  useEffect(() => {
+    if (settings.enabled && settings.showTimestamps !== false) {
+      host
+        .request('config.set', { key: 'display.timestamps', value: 'true' })
+        .catch(() => undefined)
+    }
+  }, [settings.enabled, settings.showTimestamps])
 
   const persist = next => {
     setSettings(next)
