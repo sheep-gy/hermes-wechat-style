@@ -226,13 +226,14 @@ function buildCss(settings, agent, profileKey) {
 /* Hide the raw millis label entirely, then re-draw a trimmed HH:MM:SS from
    the --wechat-ts custom property that the plugin's read-only observer sets
    on each <time> element itself (vars do NOT inherit upwards, so the
-   ::before must live on the same element that carries the variable). */
+   ::before must live on the same element that carries the variable).
+   Both <time>s (start / completed) render INLINE on one line; the arrow
+   between them comes from the second stamp's ::before ("→ "). */
 [data-slot="timeline-timestamp"] {
   font-size: 0 !important;   /* raw ".123ms" label becomes invisible */
 }
 [data-slot="timeline-timestamp"] time[datetime] {
-  display: block;
-  margin: 2px 0 0 !important;
+  display: inline !important;
 }
 [data-slot="timeline-timestamp"] time[datetime]::before {
   content: var(--wechat-ts, "");
@@ -240,6 +241,35 @@ function buildCss(settings, agent, profileKey) {
   line-height: 1.4;
   color: #b0b0b0;
   letter-spacing: 0.02em;
+}
+/* second (completed) stamp gets an arrow prefix */
+[data-slot="timeline-timestamp"] time[datetime]:not(:first-child)::before {
+  content: "→ " var(--wechat-ts, "");
+}
+/* COPY tag: drawn purely with CSS on the FIRST time element's ::after (the
+   span is font-size:0 so the tag's own size must be re-declared). Clicking
+   it hits the <time> element — the plugin's delegated listener copies the
+   nearest message's text. No nodes are created or moved. */
+[data-slot="timeline-timestamp"] time[datetime]:first-child {
+  cursor: pointer;
+  font-size: 0 !important;
+}
+[data-slot="timeline-timestamp"] time[datetime]:first-child::after {
+  content: "⧉ 复制";
+  font-size: 0.625rem;
+  line-height: 1.4;
+  color: #9aa0a6;
+  letter-spacing: 0.02em;
+  margin-left: 0.5em;
+  padding: 0 0.3em;
+  border: 1px solid #e0e0e0;
+  border-radius: 3px;
+  background: rgba(0,0,0,0.03);
+  transition: background 0.15s;
+}
+[data-slot="timeline-timestamp"] time[datetime]:first-child:hover::after {
+  background: rgba(0,0,0,0.08);
+  color: #333;
 }
 `
     : `
@@ -536,6 +566,64 @@ function ensureTimestampObserver(enabled) {
 
   tsObserver = new MutationObserver(sweep)
   tsObserver.observe(document.body, { childList: true, subtree: true })
+}
+
+// ============================================================================
+// COPY tag click handling — delegated, read-only.
+// The "⧉ 复制" tag is drawn by CSS on the timestamp's <time> element; a click
+// lands on that element and bubbles to this single document listener. We
+// locate the owning message bubble, read its TEXT (never touching the DOM),
+// and write it to the clipboard. No nodes are created or moved, so React is
+// never disturbed.
+// ============================================================================
+let copyListener = null
+
+function messageBubbleText(target) {
+  // Walk up from the clicked <time> to the message root, then down into the
+  // bubble. assistant → [data-slot="aui_assistant-message-content"];
+  // user → .composer-human-message.
+  const root = target.closest('[data-role="assistant"], [data-role="user"]')
+  if (!root) return null
+  const bubble = root.querySelector('[data-slot="aui_assistant-message-content"], .composer-human-message')
+  return bubble ? bubble.innerText.trim() : null
+}
+
+function ensureCopyListener(enabled) {
+  if (!enabled) {
+    if (copyListener) {
+      document.removeEventListener('click', copyListener, true)
+      copyListener = null
+    }
+    return
+  }
+  if (copyListener) return
+
+  copyListener = event => {
+    const time = event.target.closest?.('time[datetime]')
+    if (!time) return
+    const text = messageBubbleText(time)
+    if (!text) return
+    event.preventDefault()
+    event.stopPropagation()
+    const ok = () => host.notify({ kind: 'info', message: '已复制消息内容' })
+    const fail = () => host.notify({ kind: 'error', message: '复制失败' })
+    navigator.clipboard?.writeText(text).then(ok).catch(() => {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        ta.remove()
+        ok()
+      } catch {
+        fail()
+      }
+    })
+  }
+  document.addEventListener('click', copyListener, true)
 }
 
 // ============================================================================
@@ -857,9 +945,11 @@ function WeChatToggle({ storage }) {
     if (settings.enabled) {
       applyWeChatSkin(settings, agent, normalizeProfile(currentProfile))
       ensureTimestampObserver(settings.showTimestamps !== false)
+      ensureCopyListener(settings.showTimestamps !== false)
     } else {
       removeWeChatSkin()
       ensureTimestampObserver(false)
+      ensureCopyListener(false)
     }
   }, [settings, agent, currentProfile])
 
