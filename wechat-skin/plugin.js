@@ -221,17 +221,20 @@ function cssStr(s) {
 function buildCss(settings, agent, profileKey) {
   const bubbleW = `${settings.width}%`
   // Timestamp styling is opt-in via the settings toggle.
-  // LAYOUT GOAL: timestamps only live on the line UNDER the bubble. Any stamp
-  // rendered INSIDE message content (tool runs, part-level) is reduced to the
-  // copy tag alone; the stamp outside the content container (the bubble-bottom
-  // line) shows "HH:MM:SS [→ HH:MM:SS] ⧉复制" in one inline row.
+  //
+  // LAYOUT GOAL: ONE meta line per message, sitting OUTSIDE the bubble
+  // (under it), reading:  [⧉复制] HH:MM:SS [→ HH:MM:SS].
+  // The copy tag goes FIRST (leftmost). Any stamp rendered INSIDE the bubble
+  // content (tool runs, reasoning, code areas) is hidden entirely — Hermes
+  // already ships its own copy buttons there; only the bubble-level line
+  // keeps the plugin's copy tag.
   const tsCss = settings.showTimestamps
     ? `
-/* ---- base: hide raw millis text everywhere, keep inline layout ---- */
+/* ---- hide raw millis text everywhere; keep one inline row ---- */
 [data-slot="timeline-timestamp"] {
   display: inline-flex !important;
   align-items: center;
-  gap: 0.25em;
+  gap: 0.3em;
   font-size: 0 !important;   /* raw ".123ms" label invisible */
   flex-wrap: wrap;
 }
@@ -249,37 +252,32 @@ function buildCss(settings, agent, profileKey) {
   content: "→ " var(--wechat-ts, "");
 }
 
-/* ---- copy tag on every stamp (both inside content and under bubble) ---- */
-[data-slot="timeline-timestamp"] time[datetime]:first-child {
+/* ---- COPY tag on the container itself = LEFTMOST in the row ---- */
+[data-slot="timeline-timestamp"] {
   cursor: pointer;
-  font-size: 0 !important;
 }
-[data-slot="timeline-timestamp"] time[datetime]:first-child::after {
+[data-slot="timeline-timestamp"]::before {
   content: "⧉ 复制";
   font-size: 0.625rem;
   line-height: 1.4;
   color: #9aa0a6;
   letter-spacing: 0.02em;
-  margin-left: 0.4em;
+  margin-right: 0.2em;
   padding: 0 0.3em;
   border: 1px solid #e0e0e0;
   border-radius: 3px;
   background: rgba(0,0,0,0.03);
   transition: background 0.15s;
+  order: -1;
 }
-[data-slot="timeline-timestamp"] time[datetime]:first-child:hover::after {
+[data-slot="timeline-timestamp"]:hover::before {
   background: rgba(0,0,0,0.08);
   color: #333;
 }
 
-/* ---- stamps INSIDE the bubble content: time hidden, copy tag only ---- */
-[data-slot="aui_assistant-message-content"] [data-slot="timeline-timestamp"] time[datetime]::before,
-.composer-human-message [data-slot="timeline-timestamp"] time[datetime]::before,
-[data-slot="aui_assistant-message-content"] [data-slot="timeline-timestamp"] time[datetime]:not(:first-child)::before {
-  content: none !important;
-}
-[data-slot="aui_assistant-message-content"] [data-slot="timeline-timestamp"] time[datetime]:not(:first-child),
-.composer-human-message [data-slot="timeline-timestamp"] time[datetime]:not(:first-child) {
+/* ---- stamps INSIDE the bubble content: hide the whole row ---- */
+[data-slot="aui_assistant-message-content"] [data-slot="timeline-timestamp"],
+.composer-human-message [data-slot="timeline-timestamp"] {
   display: none !important;
 }
 `
@@ -610,9 +608,12 @@ function ensureCopyListener(enabled) {
   if (copyListener) return
 
   copyListener = event => {
-    const time = event.target.closest?.('time[datetime]')
-    if (!time) return
-    const text = messageBubbleText(time)
+    // The copy tag is a ::before on the timeline-timestamp container, so a
+    // click lands on that container (or a child <time>). Accept either.
+    const stamp = event.target.closest?.('[data-slot="timeline-timestamp"]')
+    if (!stamp) return
+    const target = stamp.querySelector('time[datetime]') || stamp
+    const text = messageBubbleText(target)
     if (!text) return
     event.preventDefault()
     event.stopPropagation()
