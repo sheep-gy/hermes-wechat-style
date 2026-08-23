@@ -223,20 +223,29 @@ function buildCss(settings, agent, profileKey) {
   // Timestamp styling is opt-in via the settings toggle.
   const tsCss = settings.showTimestamps
     ? `
+/* Hide the raw millis label entirely, then re-draw a trimmed HH:MM:SS from
+   the --wechat-ts custom property that the plugin's read-only observer sets
+   on each <time> element itself (vars do NOT inherit upwards, so the
+   ::before must live on the same element that carries the variable). */
 [data-slot="timeline-timestamp"] {
-  font-size: 0 !important;   /* hide the raw ".123ms" label */
+  font-size: 0 !important;   /* raw ".123ms" label becomes invisible */
 }
-[data-slot="timeline-timestamp"]::before {
-  content: var(--wechat-ts, "");
+[data-slot="timeline-timestamp"] time[datetime] {
   display: block;
+  margin: 2px 0 0 !important;
+}
+[data-slot="timeline-timestamp"] time[datetime]::before {
+  content: var(--wechat-ts, "");
   font-size: 0.625rem;
   line-height: 1.4;
   color: #b0b0b0;
   letter-spacing: 0.02em;
-  margin: 2px 0 0 !important;
 }
 `
-    : ''
+    : `
+/* Toggle off → no timestamps at all under the bubbles. */
+[data-slot="timeline-timestamp"] { display: none !important; }
+`
   const meName = cssStr(settings.me.name || '我')
   const meGlyph = settings.me.avatar ? '""' : cssStr(settings.me.name || '我')
   const meAv = settings.me.avatar ? `url("${settings.me.avatar}")` : 'none'
@@ -496,14 +505,16 @@ function pad2(n) {
 }
 
 function normalizeTimestampEl(el) {
-  if (el.hasAttribute(TS_SLOT)) return
   const iso = el.getAttribute('datetime')
   const date = iso ? new Date(iso) : null
+  const label =
+    date && !Number.isNaN(date.getTime())
+      ? `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+      : ''
+  // Idempotent: re-set on every sweep so reused nodes with a NEW datetime
+  // (virtualized rows, streaming) always carry the current value.
   el.setAttribute(TS_SLOT, '')
-  el.style.setProperty(
-    '--wechat-ts',
-    JSON.stringify(date && !Number.isNaN(date.getTime()) ? `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}` : '')
-  )
+  el.style.setProperty('--wechat-ts', JSON.stringify(label))
 }
 
 function ensureTimestampObserver(enabled) {
@@ -514,11 +525,16 @@ function ensureTimestampObserver(enabled) {
     }
     return
   }
+
+  // Sweep whatever is already on screen right now, then keep watching.
+  const sweep = () => {
+    document.querySelectorAll('time[datetime]').forEach(normalizeTimestampEl)
+  }
+  sweep()
+
   if (tsObserver) return
 
-  tsObserver = new MutationObserver(() => {
-    document.querySelectorAll('time[datetime]').forEach(normalizeTimestampEl)
-  })
+  tsObserver = new MutationObserver(sweep)
   tsObserver.observe(document.body, { childList: true, subtree: true })
 }
 
