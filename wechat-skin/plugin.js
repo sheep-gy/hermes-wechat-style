@@ -65,6 +65,8 @@ const STYLE_ID = 'wechat-skin-style'
 const DEFAULT_SETTINGS = {
   enabled: false,
   width: 85, // bubble max-width percent
+  showTimestamps: true, // per-message HH:MM:SS under bubbles
+  showTokens: true,     // session model + token badge in the statusbar
   me: { name: '我', avatar: null },
   // Per-agent overrides. byAgent[normalizedProfile] = { follow, name, avatar }.
   //   follow: true  → show the LIVE agent (name/avatar ignored)
@@ -81,6 +83,8 @@ function loadSettings(storage) {
       ...DEFAULT_SETTINGS,
       ...raw,
       width: Number.isFinite(width) && width >= 40 && width <= 95 ? width : DEFAULT_SETTINGS.width,
+      showTimestamps: raw.showTimestamps !== false,
+      showTokens: raw.showTokens !== false,
       me: { ...DEFAULT_SETTINGS.me, ...(raw.me || {}) },
       ai: normalizeAi(raw.ai, DEFAULT_SETTINGS.ai)
     }
@@ -216,6 +220,23 @@ function cssStr(s) {
 
 function buildCss(settings, agent, profileKey) {
   const bubbleW = `${settings.width}%`
+  // Timestamp styling is opt-in via the settings toggle.
+  const tsCss = settings.showTimestamps
+    ? `
+[data-slot="timeline-timestamp"] {
+  font-size: 0 !important;   /* hide the raw ".123ms" label */
+}
+[data-slot="timeline-timestamp"]::before {
+  content: var(--wechat-ts, "");
+  display: block;
+  font-size: 0.625rem;
+  line-height: 1.4;
+  color: #b0b0b0;
+  letter-spacing: 0.02em;
+  margin: 2px 0 0 !important;
+}
+`
+    : ''
   const meName = cssStr(settings.me.name || '我')
   const meGlyph = settings.me.avatar ? '""' : cssStr(settings.me.name || '我')
   const meAv = settings.me.avatar ? `url("${settings.me.avatar}")` : 'none'
@@ -429,19 +450,10 @@ function buildCss(settings, agent, profileKey) {
    label (source-hardcoded fractionalSecondDigits: 3). We hide the raw
    text and re-render a trimmed HH:MM:SS from the --wechat-ts custom
    property that the plugin's READ-ONLY observer writes per element.
+   Injected ONLY when settings.showTimestamps is on.
    ===================================================================== */
-[data-slot="timeline-timestamp"] {
-  font-size: 0 !important;   /* hide the raw ".123ms" label */
-}
-[data-slot="timeline-timestamp"]::before {
-  content: var(--wechat-ts, "");
-  display: block;
-  font-size: 0.625rem;
-  line-height: 1.4;
-  color: #b0b0b0;
-  letter-spacing: 0.02em;
-  margin: 2px 0 0 !important;
-}
+${tsCss}
+
 
 /* Hide the default "Message from ..." notes we replace. */
 [data-slot="aui_agent-message-note"] { display: none !important; }
@@ -715,6 +727,40 @@ function SettingsDialog({ open, settings, agent, profileKey, onClose, onSave }) 
                   children: '拖动调节长消息气泡的最大宽度，短消息仍自动收窄'
                 })
               ]
+            }),
+            jsxs('div', {
+              className: 'grid gap-2',
+              children: [
+                jsx('div', { className: 'text-sm font-medium', children: '显示' }),
+                jsxs('div', {
+                  className: 'flex items-center gap-2',
+                  children: [
+                    jsx(Switch, {
+                      checked: draft.showTimestamps !== false,
+                      onCheckedChange: value => setDraft({ ...draft, showTimestamps: value })
+                    }),
+                    jsx('span', { className: 'text-sm', children: '显示时间戳' }),
+                    jsx('span', {
+                      className: 'text-xs text-(--ui-text-tertiary)',
+                      children: '（气泡下方 HH:MM:SS）'
+                    })
+                  ]
+                }),
+                jsxs('div', {
+                  className: 'flex items-center gap-2',
+                  children: [
+                    jsx(Switch, {
+                      checked: draft.showTokens !== false,
+                      onCheckedChange: value => setDraft({ ...draft, showTokens: value })
+                    }),
+                    jsx('span', { className: 'text-sm', children: '显示词元消耗' }),
+                    jsx('span', {
+                      className: 'text-xs text-(--ui-text-tertiary)',
+                      children: '（右下角状态栏：当前模型 + 会话 Tokens）'
+                    })
+                  ]
+                })
+              ]
             })
           ]
         }),
@@ -794,7 +840,7 @@ function WeChatToggle({ storage }) {
   useEffect(() => {
     if (settings.enabled) {
       applyWeChatSkin(settings, agent, normalizeProfile(currentProfile))
-      ensureTimestampObserver(true)
+      ensureTimestampObserver(settings.showTimestamps !== false)
     } else {
       removeWeChatSkin()
       ensureTimestampObserver(false)
@@ -829,7 +875,7 @@ function WeChatToggle({ storage }) {
   return jsxs(Fragment, {
     children: [
       // session meta badge: current model + focused-session token usage
-      settings.enabled &&
+      settings.enabled && settings.showTokens !== false &&
         jsx(SessionMetaBadge, {}),
       jsx(Tip, {
         label: settings.enabled ? '微信风已开启 — 右键打开设置' : '点击切换微信风界面，右键打开设置',
