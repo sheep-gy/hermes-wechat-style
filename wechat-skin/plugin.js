@@ -223,10 +223,11 @@ function buildCss(settings, agent) {
 }
 
 /* bubble — green, capped width, pushed to the right. Do NOT touch the
-   bubble's display (it is a flex-col); only its alignment + surface. */
+   bubble's display (it is a flex-col); only its alignment + surface.
+   width:auto keeps SHORT messages narrow; max-widith caps LONG ones. */
 [data-role="user"] .composer-human-message {
   margin-left: auto !important;
-  max-width: 66% !important;
+  max-width: 75% !important;
   width: auto !important;
   background: #95EC69 !important;
   border: 1px solid #86d75c !important;
@@ -312,10 +313,10 @@ function buildCss(settings, agent) {
   white-space: nowrap;
 }
 
-/* bubble — white, capped width */
+/* bubble — white, capped width (same adaptive width as the user bubble) */
 [data-role="assistant"] [data-slot="aui_assistant-message-content"] {
   margin-right: auto !important;
-  max-width: 66% !important;
+  max-width: 75% !important;
   width: auto !important;
   background: #fff !important;
   border: 1px solid #e6e6e6 !important;
