@@ -1,7 +1,7 @@
 /**
  * WeChat-style Chat Skin for Hermes Desktop
  *
- * One click on the "💬 微信" toggle (bottom statusbar chip) switches the CURRENT
+ * One click on the "💬 微信风" toggle (bottom statusbar chip) switches the CURRENT
  * chat thread to a WeChat look:
  *   - your messages on the RIGHT (green bubble, avatar + name on the right)
  *   - assistant messages on the LEFT  (white bubble, avatar + name on the left)
@@ -56,6 +56,7 @@ const STYLE_ID = 'wechat-skin-style'
 //       (profiles.list / profiles.get_asset), falling back to "Hermes"/"H".
 const DEFAULT_SETTINGS = {
   enabled: false,
+  width: 85, // bubble max-width percent
   me: { name: '我', avatar: null },
   ai: { name: null, avatar: null } // null = use agent defaults
 }
@@ -63,9 +64,11 @@ const DEFAULT_SETTINGS = {
 function loadSettings(storage) {
   const raw = storage.get('settings', null)
   if (raw) {
+    const width = Number(raw.width)
     return {
       ...DEFAULT_SETTINGS,
       ...raw,
+      width: Number.isFinite(width) && width >= 40 && width <= 95 ? width : DEFAULT_SETTINGS.width,
       me: { ...DEFAULT_SETTINGS.me, ...(raw.me || {}) },
       ai: { ...DEFAULT_SETTINGS.ai, ...(raw.ai || {}) }
     }
@@ -155,6 +158,7 @@ function cssStr(s) {
 }
 
 function buildCss(settings, agent) {
+  const bubbleW = `${settings.width}%`
   const meName = cssStr(settings.me.name || '我')
   const meGlyph = settings.me.avatar ? '""' : cssStr(settings.me.name || '我')
   const meAv = settings.me.avatar ? `url("${settings.me.avatar}")` : 'none'
@@ -227,7 +231,7 @@ function buildCss(settings, agent) {
    width:auto keeps SHORT messages narrow; max-widith caps LONG ones. */
 [data-role="user"] .composer-human-message {
   margin-left: auto !important;
-  max-width: 85% !important;
+  max-width: ${bubbleW} !important;
   width: auto !important;
   background: #95EC69 !important;
   border: 1px solid #86d75c !important;
@@ -257,7 +261,7 @@ function buildCss(settings, agent) {
   justify-content: flex-end !important;
   align-self: flex-end !important;
   width: auto !important;
-  max-width: 66% !important;
+  max-width: ${bubbleW} !important;
   margin: 4px 0 0 0 !important;
   gap: 6px !important;
 }
@@ -316,7 +320,7 @@ function buildCss(settings, agent) {
 /* bubble — white, capped width (same adaptive width as the user bubble) */
 [data-role="assistant"] [data-slot="aui_assistant-message-content"] {
   margin-right: auto !important;
-  max-width: 85% !important;
+  max-width: ${bubbleW} !important;
   width: auto !important;
   background: #fff !important;
   border: 1px solid #e6e6e6 !important;
@@ -460,8 +464,8 @@ function SettingsDialog({ open, settings, agent, onClose, onSave }) {
       children: [
         jsxs(DialogHeader, {
           children: [
-            jsx(DialogTitle, { children: '微信界面设置' }),
-            jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: '设置双方的头像和名字（保存在本机）' })
+            jsx(DialogTitle, { children: '微信风设置' }),
+            jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: '设置双方头像、名字与气泡宽度（保存在本机）' })
           ]
         }),
         jsxs('div', {
@@ -488,6 +492,34 @@ function SettingsDialog({ open, settings, agent, onClose, onSave }) {
                   placeholder: agent.name || 'Agent 的名字',
                   value: draft.ai.name || '',
                   onChange: event => setDraft({ ...draft, ai: { ...draft.ai, name: event.target.value } })
+                })
+              ]
+            }),
+            jsxs('div', {
+              className: 'grid gap-1.5',
+              children: [
+                jsx('div', { className: 'text-sm font-medium', children: '气泡最大宽度' }),
+                jsxs('div', {
+                  className: 'flex items-center gap-3',
+                  children: [
+                    jsx('input', {
+                      type: 'range',
+                      min: 40,
+                      max: 95,
+                      step: 1,
+                      className: 'min-w-0 flex-1 accent-[var(--ui-accent)]',
+                      value: draft.width ?? 85,
+                      onChange: event => setDraft({ ...draft, width: Number(event.target.value) })
+                    }),
+                    jsx('span', {
+                      className: 'w-10 shrink-0 text-right text-sm tabular-nums text-(--ui-text-secondary)',
+                      children: `${draft.width ?? 85}%`
+                    })
+                  ]
+                }),
+                jsx('div', {
+                  className: 'text-xs text-(--ui-text-tertiary)',
+                  children: '拖动调节长消息气泡的最大宽度，短消息仍自动收窄'
                 })
               ]
             })
@@ -557,7 +589,7 @@ function WeChatToggle({ storage }) {
   return jsxs(Fragment, {
     children: [
       jsx(Tip, {
-        label: settings.enabled ? '微信界面已开启 — 右键打开设置' : '点击切换微信界面，右键打开设置',
+        label: settings.enabled ? '微信风已开启 — 右键打开设置' : '点击切换微信风界面，右键打开设置',
         children: jsx('button', {
           type: 'button',
           onClick: toggle,
@@ -568,12 +600,12 @@ function WeChatToggle({ storage }) {
               ? 'text-(--ui-accent) font-semibold'
               : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
           ),
-          title: settings.enabled ? '微信界面已开启（右键：设置）' : '切换为微信界面（右键：设置）',
+          title: settings.enabled ? '微信风已开启（右键：设置）' : '切换为微信风界面（右键：设置）',
           children: jsxs('span', {
             className: 'flex items-center gap-1',
             children: [
               jsx('span', { className: 'text-[0.8125rem]', children: '💬' }),
-              jsx('span', { children: '微信' })
+              jsx('span', { children: '微信风' })
             ]
           })
         })
@@ -595,7 +627,7 @@ function WeChatToggle({ storage }) {
 
 export default {
   id: ID,
-  name: '微信界面风格',
+  name: '微信风界面风格',
   defaultEnabled: true,
   register(ctx) {
     const Chip = () => jsx(WeChatToggle, { storage: ctx.storage })
@@ -611,18 +643,18 @@ export default {
       area: 'palette',
       data: {
         id: 'wechat-skin.toggle',
-        label: '切换微信界面风格',
-        description: '在微信风格与默认界面之间切换',
+        label: '切换微信风界面风格',
+        description: '在微信风与默认界面之间切换',
         run: () => {
           if (isWeChatSkinOn()) {
             removeWeChatSkin()
             ctx.storage.set('settings', { ...(ctx.storage.get('settings', null) || {}), enabled: false })
-            host.notify({ kind: 'info', message: '已恢复默认界面' })
+            host.notify({ kind: 'info', message: '已恢复默认界面（微信风已关闭）' })
           } else {
             const s = ctx.storage.get('settings', null) || { ...DEFAULT_SETTINGS }
             ctx.storage.set('settings', { ...s, enabled: true })
             applyWeChatSkin({ ...s, enabled: true }, { name: 'Hermes', avatar: null })
-            host.notify({ kind: 'info', message: '已切换为微信界面' })
+            host.notify({ kind: 'info', message: '已切换为微信风界面' })
           }
         }
       }
