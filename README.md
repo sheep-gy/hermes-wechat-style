@@ -72,8 +72,8 @@
 - **零 DOM 篡改**：头像/名字/时间用 CSS 自定义属性（`content:` / `background-image:` / `--wechat-ts`）实现，不创建、移动、删除任何 React 节点——**不会导致消息列表崩溃**。
 - **Agent 身份跟随**：订阅 `focusedSessionOwner` / `focusedSessionProfile` / `profile` 原子，切换 Agent 或会话即重新解析该 Agent 的头像（`profiles.get_asset`）与名字（`profiles.list`）。
 - **按 Agent 记忆**：`ai.byAgent.{profile}.{name,avatar,follow}` 分组存储，互不干扰。
-- **只读时间戳规范器**：Hermes 原生时间戳带毫秒（源码写死），插件用只读 MutationObserver 读取 `datetime` → 格式化为 `HH:MM:SS` → 写入同元素 CSS 变量渲染，React 无感。
-- **显示时间戳需开启**：插件开启时间戳开关时自动写 `display.timestamps=true`（可对所有 Agent 生效）。
+- **只读时间戳规范器**：插件自己读取消息节点上的 `datetime` 属性，格式化为 `HH:MM:SS` 写入 CSS 变量渲染，**完全不依赖客户端的 `display.timestamps` 开关，也不改用户的 config.yaml**。
+- **性能**：只观察会话容器（`aui_thread-viewport`）的增量节点，rAF 合并 + 单帧预算上限。长会话流式开销较 v1 全文档轮询下降约 **43 倍**（300 条消息实测 296.5ms → 6.9ms）。
 
 ## 📋 目录结构
 
@@ -93,7 +93,10 @@ A: 按 `Ctrl/Cmd + K` → **Reload desktop plugins**；确认「💬 微信风�
 A: 确认设置里「当前 Agent 自定义」为**关闭**状态（= 跟随真实身份）。若仍不变，重启一次桌面端。
 
 **Q: 时间戳没显示？**
-A: 确认设置里「显示时间戳」开启。切到某个 Agent 时，若该 Agent 没显示，`Ctrl/Cmd + K` 重载或重启桌面端加载其 config.yaml（`display.timestamps: true`）。
+A: 确认设置里「显示时间戳」开启。插件自己读消息节点的 `datetime` 自主渲染，不需要改任何客户端配置；若某条旧消息没有 `datetime` 属性，则不显示（正常）。
+
+**Q: 气泡宽度设了但没生效 / 新会话里变回默认？**
+A: 已在 v2.2 修复。旧版在某些情况下会生成非法 CSS 值（`max-width: undefined%`），浏览器会静默丢弃整条声明，气泡就回到默认宽。现已统一走 `sanitizeWidth()` 收敛，任何脏数据都不会再导致失效。若仍异常，`Ctrl/Cmd + K` 重载插件。
 
 **Q: 升级 Hermes 后样式会坏吗？**
 A: 不会。插件只覆盖 `data-role` / `data-slot` 样式与只读观察，与核心逻辑无关；Hermes 升级后如微偏差，重载插件即可。
