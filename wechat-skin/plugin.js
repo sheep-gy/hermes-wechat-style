@@ -555,6 +555,50 @@ function buildCss(settings, agent, profileKey) {
   padding: 22px 64px 14px 16px !important;
 }
 
+/* ---- 用户附件行（图片/文件 chip）：必须跟气泡一起靠右 ----------------
+   客户端结构里附件是气泡的「兄弟节点」，不是气泡的子节点：
+     <div data-role="user" data-slot="aui_user-message-root">…气泡…</div>
+     <div class="mb-2 flex flex-wrap gap-1">…图片缩略图…</div>   ← 这个
+   那个 div 没有 data-role，所以之前完全没被插件管到 —— 默认左对齐，
+   看起来就是「我发的图片跑到了左边」。
+
+   只选「紧跟在 [data-role="user"] 后面的兄弟 div」，避免误伤助手侧
+   （助手图片在 [data-role="assistant"] 内部，是后代而非兄弟）。 */
+[data-slot="aui_thread-content"] > [data-role="user"] + div {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  justify-content: flex-end !important;
+  align-items: flex-end !important;
+  gap: 6px !important;
+  /* 右 margin 与气泡行保持一致（气泡行的右侧头像槽是 64px），
+     这样图片右边缘与气泡右边缘对齐，而不是比气泡更靠右。 */
+  margin: 2px 64px 8px auto !important;
+  padding: 0 !important;
+  width: auto !important;
+  max-width: ${bubbleW} !important;
+  box-sizing: border-box !important;
+}
+
+/* 附件里的图片块本身也要靠右 */
+[data-slot="aui_thread-content"] > [data-role="user"] + div > [data-slot="aui_embedded-images"] {
+  justify-content: flex-end !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* 图片缩略图：微信式圆角 + 限高 */
+[data-slot="aui_thread-content"] > [data-role="user"] + div img {
+  border-radius: 6px !important;
+  max-height: 160px !important;
+  max-width: 100% !important;
+  object-fit: contain !important;
+}
+
+/* 文件 chip 也靠右 */
+[data-slot="aui_thread-content"] > [data-role="user"] + div .ref {
+  text-align: right !important;
+}
+
 /* 名字与头像：同样收窄到有气泡的那条 */
 [data-role="user"]:has(.composer-human-message)::before {
   content: ${meName};
