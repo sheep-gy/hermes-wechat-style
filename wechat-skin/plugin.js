@@ -536,6 +536,22 @@ function buildCss(settings, agent, profileKey) {
   overflow: visible !important;
 }
 
+/* ---- 新版 Portal 界面（data-shell="portal"）兼容 --------------------
+   2026-12 客户端改版后，Portal 界面给气泡外层加了：
+     [data-slot="aui_user-bubble-actions"] { width: fit-content;
+       max-width: min(100%, max(23.75rem, 60%)); align-self: flex-end }
+   这会把气泡压到「最小内容宽度」。而气泡文本带 overflow-wrap:anywhere，
+   最小内容宽度 = 1 个字 —— 所以 2 个字的消息也会被折成 2 行。
+   （实测：classic 下「你好」= 54px 单行；portal 下 = 46px 2 行。）
+
+   把它还原成 classic 的 w-full 行为，气泡自己的 max-width:${bubbleW}
+   才能正常生效（气泡仍用 margin-left:auto 靠右）。 */
+:root[data-shell="portal"] [data-slot="aui_user-bubble-actions"] {
+  width: 100% !important;
+  max-width: 100% !important;
+  align-self: stretch !important;
+}
+
 /* 气泡小尾巴：贴气泡右缘、垂直居中偏上，用 border 画三角 */
 [data-role="user"] .composer-human-message::after {
   content: "";
